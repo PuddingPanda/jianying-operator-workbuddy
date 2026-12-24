@@ -14,6 +14,7 @@ description: "剪映 Operator——本地剪映专业版操作插件（jy_* MCP 
 3. **未获用户明确确认前，不执行任何写操作**：不创建项目、不扫描素材、不编译草稿、不打开剪映、不导出。
 4. **不假成功**：工具返回 `needs_user_action` / `needs_gui` / `failed` / `isError` 时，如实告知原因、证据和下一步；不口头宣称已完成。
 5. **原始素材只读、不出本机**；不覆盖原素材。特效/转场/字体只能从 `jy_get_capabilities` 返回的本机实测白名单里选，绝不凭名称编造 ID 或虚构效果。调用工具前以 `tools/list` 的 schema 为准，禁止编造不存在的 `jy_*` 工具名。
+6. **必须逐个素材调用模型能力做内容分析**：禁止只看文件名、时长、分辨率就写分析或制定剪辑方案；每个拟用素材都要有 `analysis_status=model_analyzed` 的详细描述（主体、场景、动作、景别、运镜、光线色彩、画质、情绪、分段内容与可用片段），否则 `jy_project_validate` / `jy_draft_compile` 会阻断编译。
 
 ## 第 0 步：新任务首次响应（每个任务只做一次）
 
@@ -35,7 +36,7 @@ description: "剪映 Operator——本地剪映专业版操作插件（jy_* MCP 
 流程与确认点：
 1. **① task_goal 任务目标**：任务受理回执即确认点 ①（复述目标、已收信息、默认值、候选理解/方案）。
 2. **② materials 素材范围**：只读扫描指定路径后，列出文件名/类型/时长/分辨率，请用户确认采用/排除/缺失项。
-3. **③ edit_plan 剪辑方案**：给出选哪些素材、每段入出点、顺序、字幕、配乐方案；确认后才可粗剪并编译。
+3. **③ edit_plan 剪辑方案**：必须在逐个素材详细分析完成后制定：给出选哪些素材、每段入出点及依据（引用具体分段描述）、顺序、字幕、配乐方案；确认后才可粗剪并编译。
 4. **④ polish_plan 精修方案**：特效/转场/滤镜/关键帧/变速/音量/卡点；「不调整」= 跳过精修，保持当前草稿，不加任何包装。
 5. **⑤ export 成片与导出确认**：打开草稿给用户预览，确认后才导出；保留可继续编辑的草稿。
 
@@ -65,21 +66,36 @@ description: "剪映 Operator——本地剪映专业版操作插件（jy_* MCP 
 
 ## 隐私分级
 
-- **L1 本地**：素材解析、元数据、转写、代表帧提取全部在本机完成。
+- **L1 本地**：素材解析、元数据、转场/镜头切分、代表帧提取、响度/静音检测全部在本机完成。
 - **L2 仅文本回传**：只向宿主模型返回完成任务必需的文本化结果（元数据、转写、剪辑点、脱敏摘要）；不主动把原始素材或文件内容发到云端。
-- **L3 需授权**：把代表帧、截图等画面内容发给云端模型或任何外部服务前，必须先明确告知用户并取得同意；用户拒绝则只用文本信息。
+- **L3 需授权**：把代表帧、截图等画面内容发给云端模型或任何外部服务前，必须先明确告知用户并取得同意；用户拒绝则只用文本信息（此时不伪造内容分析，明确告知该素材只能停留在技术解析、无法进入编译）。
 - 不打印、不记录、不落盘任何 API Key/MCP 凭据。
+
+## 逐个素材模型分析规范（确认点②之后、确认点③之前）
+
+对用户确认采用的每个素材逐个执行，**不得批量套模板、不得只看文件名/时长下结论**：
+
+1. 调用 `jy_asset_prepare_analysis(project_id, path, max_frames=8)`：本机解析元数据、镜头切分、代表帧、音频响度/静音段、文本预览，返回 `asset_id` 与 `technical.frames`；此时 `analysis_status=technical_only`。
+2. 若要把代表帧/画面发给云端多模态模型（L3），先明确列出素材与帧用途并取得用户同意；同意后用宿主模型**逐帧查看**每个素材的代表帧（视频可看多帧，长素材可提高 `max_frames`），文本素材读 `text.preview`，有转写/文稿时结合转写。
+3. 调用 `jy_asset_record_analysis(project_id, asset_id, analysis)` 写回**该素材专属**的详细描述。至少包含：
+   - `summary`：≥10 字的具体描述（主体、场景、动作、景别、运镜、光线/色彩、画质、情绪，避免空话）；
+   - `tags`：≥1 个具体内容标签；`subjects`、`actions`、`setting`、`shot_types`、`camera_motion`、`mood`、`quality.score/issues`；
+   - `segments`：视频/音频必填，按时间给 `start_s`/`end_s`/`description`（画面/声音具体内容）/`visual`/`audio`/`usage`（适合做主镜头、B-roll、转场、口播垫音等）/`confidence`；
+   - `suggested_role`（主口播/B-roll/氛围空镜/音乐等）、`risks`（模糊、遮挡、水印、抖动、版权/肖像风险等）、`on_screen_text`（画面可见文字/字幕）。
+4. 所有拟用素材都达到 `analysis_status=model_analyzed` 后，才能把详细分析作为依据提交确认点③剪辑方案；未分析的素材不得写入片段，无法编译。
 
 ## 工具调用顺序（标准工作流）
 
-1. 首次可调用 `jy_get_capabilities`：确认剪映版本门禁（基线 12.1.0.15067，12.1.x 兼容但需重跑探针）、草稿根、实测资源白名单、确认规则。
+1. 首次可调用 `jy_get_capabilities`：确认剪映版本门禁（基线 12.1.0.15067，12.1.x 兼容但需重跑探针）、草稿根、实测资源白名单、确认规则与 `asset_analysis_rule`。
 2. 确认点 ① 用户确认后：`jy_project_create`（默认 `mode=standard`；画布默认 1080×1920@30，或用 `jy_project_set_output` 按用户要求设置）。
-3. 只读扫描用户指定素材（仅用户给出路径，需要单文件技术信息用 `jy_media_probe`）；确认点 ② 确认后：`jy_project_add_track` / `jy_project_add_video_clip` / `jy_project_add_audio_clip` / `jy_project_add_text_clip` 把素材和字幕写进 `project.json`，用 `jy_project_update_clip` 调整入出点、音量、淡入淡出、位置缩放等。
-4. 确认点 ③ 确认后：`jy_project_validate` 检查；`jy_draft_compile` 生成**新建明文草稿**（MVP 只支持新建明文草稿，不读写加密现有草稿；剪映打开后会加密，重开前需 `replace=true` 重新编译）。
-5. `jy_draft_open` 打开剪映预览；涉及 L3 画面给云端模型前必须先征得同意。
-6. 确认点 ④ 确认后：按白名单用 `jy_project_add_effect` / `jy_project_add_transition` / `jy_project_add_keyframe` / `jy_project_update_clip` 添加特效、转场、关键帧、音量、淡入淡出等（精修「不调整」则跳过）；修改后重新 `jy_project_validate` + `jy_draft_compile`。
-7. 确认点 ⑤ 并预览确认后：`jy_export_video` 触发剪映 UI 导出；用 `jy_validate_export`、`jy_measure_loudness`、`jy_media_probe` 或工具返回的 ffprobe/响度结果做验收，未通过则如实报告。
-8. 收尾可用 `jy_draft_close` 关闭剪映编辑器；每次写操作后向用户简述 project revision、草稿名/路径（必要时）、证据目录或导出文件、失败/待用户动作项，需要审计时用 `jy_get_operation_log`。
+3. 只读扫描用户指定素材（仅用户给出路径）；确认点 ② 确认采用范围后，逐个素材调用 `jy_asset_prepare_analysis`。
+4. 按 L3 规则取得用户同意后，宿主多模态模型逐个素材查看代表帧/文本，调用 `jy_asset_record_analysis` 写入详细描述；确认 `project.json.assets` 中所有拟用素材均为 `model_analyzed`。
+5. 确认点 ③ 确认后：`jy_project_add_track` / `jy_project_add_video_clip` / `jy_project_add_audio_clip` / `jy_project_add_text_clip` 把素材和字幕写进 `project.json`（入出点须依据已完成的分段描述），用 `jy_project_update_clip` 调整入出点、音量、淡入淡出、位置缩放等。
+6. `jy_project_validate` 检查（含逐素材分析门禁）；`jy_draft_compile` 生成**新建明文草稿**（MVP 只支持新建明文草稿，不读写加密现有草稿；剪映打开后会加密，重开前需 `replace=true` 重新编译）。
+7. `jy_draft_open` 打开剪映预览；涉及 L3 画面给云端模型前必须先征得同意。
+8. 确认点 ④ 确认后：按白名单用 `jy_project_add_effect` / `jy_project_add_transition` / `jy_project_add_keyframe` / `jy_project_update_clip` 添加特效、转场、关键帧、音量、淡入淡出等（精修「不调整」则跳过）；修改后重新 `jy_project_validate` + `jy_draft_compile`。
+9. 确认点 ⑤ 并预览确认后：`jy_export_video` 触发剪映 UI 导出；用 `jy_validate_export`、`jy_measure_loudness`、`jy_media_probe` 或工具返回的 ffprobe/响度结果做验收，未通过则如实报告。
+10. 收尾可用 `jy_draft_close` 关闭剪映编辑器；每次写操作后向用户简述 project revision、草稿名/路径（必要时）、证据目录或导出文件、失败/待用户动作项，需要审计时用 `jy_get_operation_log`。
 
 ## 失败与边界处理
 

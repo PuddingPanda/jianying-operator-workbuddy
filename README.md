@@ -10,6 +10,7 @@
 - **确认门禁**：五个确认点（`task_goal` / `materials` / `edit_plan` / `polish_plan` / `export`）；标准模式为默认，快速模式必须 `enabled_by_user=true` 才允许开启；编译要求前三点确认，导出要求五点全部确认。
 - **草稿编译**：基于 `pyJianYingDraft==0.3.1` 生成**新建明文草稿**，支持 V1/V2 视频轨、A1/A2 音频轨、T1 文本轨及画中画变换、关键帧、淡入淡出、实测白名单内的转场和特效。
 - **剪映 UI 自动化**：激活首页、打开新草稿、关闭编辑器、触发导出对话框、设置导出目录与文件名、识别文件夹选择器、读取导出校验结果。
+- **逐素材模型分析**：确认点②后对每个素材逐个调用 `jy_asset_prepare_analysis` 做本机技术解析（元数据、镜头切分、代表帧、响度/静音、文本预览），并由宿主多模态模型逐帧查看后调用 `jy_asset_record_analysis` 写回详细描述（summary、tags、subjects、actions、setting、shot_types、camera_motion、mood、quality、segments、suggested_role、risks、on_screen_text）；只做技术解析或缺少描述的素材会被编译门禁阻断。
 - **资源与能力探测**：检测剪映安装目录与版本、草稿根目录、剪映进程、ffmpeg/ffprobe、本机实测资源目录；对非 12.1.x 版本、加密草稿、被占用草稿、缺失/无权限素材返回确定性错误。
 - **操作账本与证据**：每次调用记录到 SQLite 账本；打开/导出保存截图证据、文件大小与 SHA-256；支持导出后 ffprobe 与响度校验。
 - **WorkBuddy 接入壳**：MCP 配置模板、统一 Agent Skill、安全安装脚本与工具契约空跑脚本。
@@ -40,7 +41,7 @@ python host_integration\install.py --apply
 
 安装脚本只增改 `mcpServers["jianying-operator"]`，保留 WorkBuddy 原有连接器条目；写入前在同目录生成 `*.bak-jianying-operator-<时间>` 备份，读回校验后退出，不打印任何原配置值或凭据。
 
-完成后**完全退出并重启 WorkBuddy**，在连接器/MCP 工具列表中确认出现 27 个 `jy_*` 工具，并确认 `jianying-operator` Skill 已加载。
+完成后**完全退出并重启 WorkBuddy**，在连接器/MCP 工具列表中确认出现 29 个 `jy_*` 工具，并确认 `jianying-operator` Skill 已加载。
 
 ### 手动配置
 
@@ -70,7 +71,7 @@ python host_integration\install.py --apply
 首次在新会话中直接描述需求即可；Agent 应按 Skill 先给能力说明与「必需 / 非必需」信息清单，再按五个确认点逐一复述确认。也可以直接使用 CLI / MCP 工具调试：
 
 ```powershell
-# 环境与 27 个工具
+# 环境与 29 个工具
 python -m jianying_operator.cli tools
 python -m jianying_operator.cli call jy_get_capabilities "{}"
 
@@ -82,7 +83,7 @@ python -m jianying_operator.cli health
 python -m jianying_operator.cli shutdown
 ```
 
-典型工具流程：`jy_get_capabilities` → `jy_project_create` → `jy_project_add_track` / `jy_project_add_video_clip` / `jy_project_add_audio_clip` / `jy_project_add_text_clip` → `jy_project_confirm` ×3 → `jy_project_validate` → `jy_draft_compile` → `jy_draft_open` → 精修确认 + `jy_project_add_effect` / `jy_project_add_transition` / `jy_project_add_keyframe` → 重新编译 → `jy_export_video` → `jy_validate_export` / `jy_measure_loudness`。
+典型工具流程：`jy_get_capabilities` → `jy_project_create` → 确认点②后逐个素材 `jy_asset_prepare_analysis` → 宿主模型逐帧查看（L3 授权）→ `jy_asset_record_analysis` → `jy_project_add_track` / `jy_project_add_video_clip` / `jy_project_add_audio_clip` / `jy_project_add_text_clip` → `jy_project_confirm` ×3 → `jy_project_validate` → `jy_draft_compile` → `jy_draft_open` → 精修确认 + `jy_project_add_effect` / `jy_project_add_transition` / `jy_project_add_keyframe` → 重新编译 → `jy_export_video` → `jy_validate_export` / `jy_measure_loudness`。
 
 ## 测试与契约空跑
 
@@ -94,7 +95,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 python host_integration\contract_smoke.py
 ```
 
-测试覆盖：project.json 生命周期与回滚、五确认点导出闸门、单例守护进程与 MCP stdio 协议、素材缺失、无权限、加密草稿、版本不符、`.locked` 冲突、并发调用串行化，以及 Skill 规则与工具契约一致性。
+测试覆盖：project.json 生命周期与回滚、逐个素材模型分析与编译门禁、五确认点导出闸门、单例守护进程与 MCP stdio 协议、素材缺失、无权限、加密草稿、版本不符、`.locked` 冲突、并发调用串行化，以及 Skill 规则与工具契约一致性。
 
 ## 目录结构
 

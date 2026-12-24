@@ -24,19 +24,24 @@ from .models import (
     confirm_point,
     create_project_dict,
     export_ready_errors,
+    find_asset,
     get_clip,
     get_track,
     now_iso,
+    record_asset_analysis,
+    register_asset_technical,
     set_mode,
     set_output,
     update_clip,
     validate_project,
 )
 from .resources import (
+    asset_id_for_path,
     collect_environment_info,
     find_draft_root,
     load_catalog,
     measure_loudness,
+    prepare_local_asset,
     probe_media,
     require_supported_jianying_version,
     validate_export,
@@ -134,6 +139,7 @@ class OperatorService:
                 "confirmation_points": CONFIRMATION_POINTS,
                 "fast_mode_rule": "仅当用户明确说「开启快速模式/按推荐方案走」时才可调用 jy_project_set_mode(mode=fast, enabled_by_user=true)；不可由 Agent 推断。",
                 "fast_mode_redlines": ["覆盖任何已有文件", "把代表帧/截图发给云端模型", "删除类操作"],
+                "asset_analysis_rule": "确认点②素材范围确认后，逐个素材调用 jy_asset_prepare_analysis；宿主多模态模型逐帧查看代表帧/文本并用 jy_asset_record_analysis 写入详细描述；analysis_status 不为 model_analyzed 的引用素材会阻断编译。",
                 "new_project_intake": "首次响应先简短说明能力，并列出必需信息（剪辑目标、素材路径）与非必需信息（时长/横竖屏/分辨率/风格/字幕/配音/配乐/输出格式）。",
             },
         }
@@ -569,6 +575,50 @@ class OperatorService:
         res = probe_media(args["path"])
         res["status"] = "ok"
         return res
+
+    def _tool_jy_asset_prepare_analysis(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        _args(args, {"project_id", "path", "max_frames", "scene_threshold", "min_scene_s"}, {"project_id", "path"})
+        pid = _require_str(args, "project_id")
+        project = self._load(pid)
+        path = _require_str(args, "path")
+        aid = asset_id_for_path(path)
+        evidence_dir = self.evidence_root / pid / "assets" / aid
+        technical = prepare_local_asset(
+            path, evidence_dir,
+            max_frames=int(args.get("max_frames", 8)),
+            scene_threshold=float(args.get("scene_threshold", 0.3)),
+            min_scene_s=float(args.get("min_scene_s", 0.5)),
+        )
+        asset = register_asset_technical(project, technical)
+        updated = self._commit(
+            project, "asset_prepare_analysis", "jy_asset_prepare_analysis",
+            f"技术解析 {technical.get('name')} ({technical.get('kind')}，{len(technical.get('frames') or [])} 帧)",
+        )
+        return {
+            "status": "technical_ready",
+            "project_id": pid,
+            "revision": updated["revision"],
+            "asset": asset,
+            "next_step": "请宿主多模态模型逐个素材查看 frames 中的代表帧（或 text.preview），再调用 jy_asset_record_analysis 写入 summary、tags、segments 等详细描述；未写入描述前该素材不可用于编译。",
+        }
+
+    def _tool_jy_asset_record_analysis(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        _args(args, {"project_id", "asset_id", "analysis"}, {"project_id", "asset_id", "analysis"})
+        pid = _require_str(args, "project_id")
+        project = self._load(pid)
+        asset_id = _require_str(args, "asset_id")
+        asset = record_asset_analysis(project, asset_id, args["analysis"])
+        updated = self._commit(
+            project, "asset_record_analysis", "jy_asset_record_analysis",
+            f"模型分析 {asset.get('name')}（{len((asset.get('analysis') or {}).get('segments') or [])} 段）",
+        )
+        return {
+            "status": "analyzed",
+            "project_id": pid,
+            "revision": updated["revision"],
+            "asset": asset,
+            "analysis_status": asset.get("analysis_status"),
+        }
 
     def _tool_jy_get_operation_log(self, args: Dict[str, Any]) -> Dict[str, Any]:
         _args(args, {"project_id", "limit", "tool"})

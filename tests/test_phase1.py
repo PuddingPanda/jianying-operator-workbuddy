@@ -35,6 +35,94 @@ class Phase1ModelTests(unittest.TestCase):
     def _call(self, tool, **kwargs):
         return self.svc.call_tool(tool, kwargs, client="unittest")
 
+    def _prepare_and_record_analysis(self, pid, path):
+        prep = self._call("jy_asset_prepare_analysis", project_id=pid, path=str(path), max_frames=3)
+        self.assertEqual(prep["status"], "technical_ready")
+        asset = prep["asset"]
+        aid = asset["asset_id"]
+        tech = asset["technical"]
+        kind = tech["kind"]
+        self.assertEqual(asset["analysis_status"], "technical_only")
+        if kind in ("video", "image"):
+            self.assertTrue(tech["frames"], tech)
+            self.assertTrue(Path(tech["frames"][0]["frame_path"]).is_file())
+        duration = float((tech.get("probe") or {}).get("duration_s") or 0.0)
+        if kind == "audio":
+            duration = float(((tech.get("probe") or {}).get("audio") or {}).get("duration_s") or duration)
+        analysis = {
+            "summary": f"测试素材 {Path(path).name}：确定性夹具生成的纯色/纯音画面，用于验证逐个素材的模型详细分析与编译门禁。",
+            "tags": ["测试夹具", "纯色" if kind != "audio" else "纯音"],
+            "subjects": ["纯色画面"] if kind != "audio" else ["440Hz 正弦音"],
+            "actions": [],
+            "setting": "测试环境",
+            "shot_types": ["固定镜头"] if kind != "audio" else [],
+            "camera_motion": "无" if kind != "audio" else "",
+            "mood": "中性",
+            "quality": {"score": 80, "issues": []},
+            "segments": [{
+                "start_s": 0.0, "end_s": round(max(duration, 0.1), 3),
+                "description": "全片保持单一纯色/纯音，无镜头切换、无人物动作。",
+                "visual": "单一颜色背景" if kind != "audio" else "无画面",
+                "audio": "无音频" if kind != "audio" else "持续 440Hz 纯音，无静音段",
+                "usage": "适合作为占位/测试素材",
+            }],
+            "suggested_role": "broll" if kind == "video" else ("music" if kind == "audio" else "reference"),
+            "risks": [],
+        }
+        rec = self._call("jy_asset_record_analysis", project_id=pid, asset_id=aid, analysis=analysis)
+        self.assertEqual(rec["analysis_status"], "model_analyzed")
+        return aid
+
+    def test_per_asset_model_analysis_gate_and_record(self):
+        created = self._call("jy_project_create", name="逐素材分析", output_dir=str(self.tmp / "out_analysis"))
+        pid = created["project_id"]
+        self._call("jy_project_add_track", project_id=pid, track_type="video", track_id="V1")
+        self._call("jy_project_add_video_clip", project_id=pid, track_id="V1", path=str(self.assets / "main.mp4"), duration_us=3_000_000)
+        for point in ("task_goal", "materials", "edit_plan"):
+            self._call("jy_project_confirm", project_id=pid, point=point, decision="confirmed", summary="确认")
+
+        # 只有片段、没有逐素材分析：禁止编译
+        val = self._call("jy_project_validate", project_id=pid)
+        self.assertFalse(val["compile_ready"])
+        self.assertTrue(any("尚未逐个分析" in e for e in val["compile_ready_errors"]), val)
+
+        # 只做技术解析（元数据/代表帧）仍不够
+        prep = self._call("jy_asset_prepare_analysis", project_id=pid, path=str(self.assets / "main.mp4"), max_frames=3)
+        aid = prep["asset"]["asset_id"]
+        self.assertEqual(prep["asset"]["analysis_status"], "technical_only")
+        self.assertTrue(prep["asset"]["technical"]["frames"])
+        val = self._call("jy_project_validate", project_id=pid)
+        self.assertFalse(val["compile_ready"])
+        self.assertTrue(any("仅有技术解析" in e for e in val["compile_ready_errors"]), val)
+
+        # 模型描述过短/缺分段必须被拒绝，不能伪造“已分析”
+        with self.assertRaises(OperatorError) as ctx:
+            self._call("jy_asset_record_analysis", project_id=pid, asset_id=aid, analysis={"summary": "蓝色", "tags": ["测试"]})
+        self.assertEqual(ctx.exception.code, "INVALID_ARGUMENT")
+        with self.assertRaises(OperatorError) as ctx2:
+            self._call("jy_asset_record_analysis", project_id=pid, asset_id=aid, analysis={
+                "summary": "纯蓝测试画面，固定镜头无人物无动作，属于合成测试素材。", "tags": ["测试"], "segments": [],
+            })
+        self.assertEqual(ctx2.exception.code, "INVALID_ARGUMENT")
+
+        # 写入逐个素材的详细描述后，才允许编译
+        self._prepare_and_record_analysis(pid, self.assets / "main.mp4")
+        val = self._call("jy_project_validate", project_id=pid)
+        self.assertTrue(val["compile_ready"], val)
+        project = self._call("jy_project_get", project_id=pid)["project"]
+        self.assertEqual(len(project["assets"]), 1)
+        self.assertEqual(project["assets"][0]["analysis_status"], "model_analyzed")
+        self.assertIn("summary", project["assets"][0]["analysis"])
+        self.assertTrue(project["assets"][0]["analysis"]["segments"])
+
+        # 文本素材也走逐素材技术解析（无代表帧，提供 preview）
+        text_file = self.tmp / "script.txt"
+        text_file.write_text("第一句口播文案\n第二句口播文案\n", encoding="utf-8")
+        text_prep = self._call("jy_asset_prepare_analysis", project_id=pid, path=str(text_file))
+        self.assertEqual(text_prep["asset"]["technical"]["kind"], "text")
+        self.assertIn("第一句口播文案", text_prep["asset"]["technical"]["text"]["preview"])
+        self.assertEqual(text_prep["asset"]["technical"]["frames"], [])
+
     def test_project_lifecycle_confirmation_and_rollback(self):
         created = self._call("jy_project_create", name="单测项目", goal="验证 project.json", output_dir=str(self.tmp / "out"))
         pid = created["project_id"]
@@ -61,6 +149,10 @@ class Phase1ModelTests(unittest.TestCase):
         v2 = self._call("jy_project_add_video_clip", project_id=pid, track_id="V2", path=str(self.assets / "broll.mp4"), duration_us=2_000_000, target_start_us=300_000, clip={"scale_x": 0.35, "scale_y": 0.35, "transform_x": 0.35, "transform_y": -0.35})["clip"]
         self._call("jy_project_add_audio_clip", project_id=pid, track_id="A1", path=str(self.assets / "bgm.wav"), duration_us=3_000_000, volume=0.6, fade_in_us=200_000, fade_out_us=200_000)
         self._call("jy_project_add_text_clip", project_id=pid, track_id="T1", text="单测字幕", duration_us=2_000_000, style={"size": 12.0, "bold": True})
+
+        # 逐个素材完成模型分析（V4 素材分析门禁）
+        for name in ("main.mp4", "broll.mp4", "bgm.wav"):
+            self._prepare_and_record_analysis(pid, self.assets / name)
 
         # 未确认前禁止编译
         val = self._call("jy_project_validate", project_id=pid)

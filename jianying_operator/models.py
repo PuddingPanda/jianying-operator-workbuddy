@@ -129,6 +129,7 @@ def create_project_dict(
             "overwrite": False,
         },
         "source_paths": [],
+        "assets": [],
         "confirmations": [
             {"point": p, "status": "pending", "summary": "", "round": 0, "updated_at": None}
             for p in CONFIRMATION_POINTS
@@ -493,6 +494,168 @@ def update_clip(project: Dict[str, Any], track_id: str, clip_id: str, patch: Dic
     return seg
 
 
+ASSET_ANALYSIS_STATUSES = {"technical_only", "model_analyzed"}
+
+
+def find_asset(project: Dict[str, Any], asset_id: Optional[str] = None, path: Optional[str] = None) -> Dict[str, Any]:
+    assets = project.get("assets") or []
+    if asset_id:
+        for asset in assets:
+            if asset.get("asset_id") == asset_id:
+                return asset
+        raise OperatorError("NOT_FOUND", f"找不到素材分析记录：{asset_id}")
+    if path:
+        resolved = str(Path(str(path)).expanduser().resolve())
+        for asset in assets:
+            if str(Path(str(asset.get("path", ""))).expanduser().resolve()) == resolved:
+                return asset
+        raise OperatorError("NOT_FOUND", f"素材尚未做技术解析：{resolved}")
+    raise OperatorError("INVALID_ARGUMENT", "必须提供 asset_id 或 path")
+
+
+def register_asset_technical(project: Dict[str, Any], technical: Dict[str, Any]) -> Dict[str, Any]:
+    """Store deterministic local analysis facts for one asset, preserving any model analysis."""
+    if not isinstance(technical, dict) or not technical.get("asset_id") or not technical.get("path"):
+        raise OperatorError("INVALID_ARGUMENT", "technical 必须包含 asset_id 与 path")
+    assets = project.setdefault("assets", [])
+    existing = None
+    for asset in assets:
+        if asset.get("asset_id") == technical["asset_id"]:
+            existing = asset
+            break
+    if existing is None:
+        existing = {
+            "asset_id": technical["asset_id"],
+            "path": technical["path"],
+            "kind": technical.get("kind"),
+            "analysis_status": "technical_only",
+            "technical": {},
+            "analysis": None,
+            "analyzed_at": None,
+        }
+        assets.append(existing)
+    existing["path"] = technical["path"]
+    existing["name"] = technical.get("name")
+    existing["kind"] = technical.get("kind")
+    existing["size_bytes"] = technical.get("size_bytes")
+    existing["technical"] = copy.deepcopy(technical)
+    existing["technical_analyzed_at"] = technical.get("technical_analyzed_at") or now_iso()
+    if existing.get("analysis"):
+        existing["analysis_status"] = "model_analyzed"
+    else:
+        existing["analysis_status"] = "technical_only"
+    return existing
+
+
+def _asset_duration_s(asset: Dict[str, Any]) -> Optional[float]:
+    technical = asset.get("technical") or {}
+    probe = technical.get("probe") or {}
+    values: List[float] = []
+    if isinstance(probe.get("duration_s"), (int, float)):
+        values.append(float(probe["duration_s"]))
+    video = probe.get("video") or {}
+    if isinstance(video.get("duration_s"), (int, float)):
+        values.append(float(video["duration_s"]))
+    scenes = technical.get("scenes") or []
+    if scenes:
+        try:
+            values.append(max(float(s.get("end_s") or 0.0) for s in scenes))
+        except Exception:  # noqa: BLE001
+            pass
+    return max(values) if values else None
+
+
+def validate_asset_analysis(analysis: Dict[str, Any], asset: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if not isinstance(analysis, dict):
+        raise OperatorError("INVALID_ARGUMENT", "analysis 必须是对象")
+    summary = analysis.get("summary")
+    if not isinstance(summary, str) or len(summary.strip()) < 10:
+        raise OperatorError(
+            "INVALID_ARGUMENT",
+            "analysis.summary 必须是至少 10 个字符的详细内容描述（主体、场景、动作、景别、运镜、光线/色彩、画质等），不能只写文件名或一句标签",
+        )
+    tags = analysis.get("tags")
+    if not isinstance(tags, list) or not [t for t in tags if isinstance(t, str) and t.strip()]:
+        raise OperatorError("INVALID_ARGUMENT", "analysis.tags 必须是非空字符串列表（至少 1 个标签）")
+    normalized: Dict[str, Any] = {
+        "summary": summary.strip(),
+        "content_type": str(analysis.get("content_type") or "").strip(),
+        "subjects": [],
+        "actions": [],
+        "setting": str(analysis.get("setting") or "").strip(),
+        "shot_types": [],
+        "camera_motion": str(analysis.get("camera_motion") or "").strip(),
+        "mood": str(analysis.get("mood") or "").strip(),
+        "tags": [str(t).strip() for t in tags if isinstance(t, str) and t.strip()],
+        "quality": {},
+        "segments": [],
+        "suggested_role": str(analysis.get("suggested_role") or "").strip(),
+        "risks": [],
+        "on_screen_text": str(analysis.get("on_screen_text") or "").strip(),
+        "analyzed_by": str(analysis.get("analyzed_by") or "host_model").strip() or "host_model",
+    }
+    for field in ("subjects", "actions", "shot_types", "risks"):
+        val = analysis.get(field)
+        if val is None:
+            continue
+        if not isinstance(val, list) or any(not isinstance(x, str) for x in val):
+            raise OperatorError("INVALID_ARGUMENT", f"analysis.{field} 必须是字符串列表")
+        normalized[field] = [x.strip() for x in val if x.strip()]
+    quality = analysis.get("quality")
+    if quality is not None:
+        if not isinstance(quality, dict):
+            raise OperatorError("INVALID_ARGUMENT", "analysis.quality 必须是对象（可含 score/issues）")
+        q: Dict[str, Any] = {}
+        if "score" in quality:
+            q["score"] = _as_number(quality["score"], "analysis.quality.score", 0.0, 100.0)
+        issues = quality.get("issues")
+        if issues is not None:
+            if not isinstance(issues, list) or any(not isinstance(x, str) for x in issues):
+                raise OperatorError("INVALID_ARGUMENT", "analysis.quality.issues 必须是字符串列表")
+            q["issues"] = [x.strip() for x in issues if x.strip()]
+        normalized["quality"] = q
+    segments = analysis.get("segments")
+    if segments is not None:
+        if not isinstance(segments, list):
+            raise OperatorError("INVALID_ARGUMENT", "analysis.segments 必须是对象列表")
+        max_dur = _asset_duration_s(asset) if asset else None
+        for i, seg in enumerate(segments):
+            if not isinstance(seg, dict):
+                raise OperatorError("INVALID_ARGUMENT", f"analysis.segments[{i}] 必须是对象")
+            start = _as_number(seg.get("start_s"), f"analysis.segments[{i}].start_s", 0.0, None)
+            end = _as_number(seg.get("end_s"), f"analysis.segments[{i}].end_s", 0.0, None)
+            if end < start:
+                raise OperatorError("INVALID_ARGUMENT", f"analysis.segments[{i}].end_s 不能小于 start_s")
+            if max_dur is not None and end > max_dur + 0.5:
+                raise OperatorError("INVALID_ARGUMENT", f"analysis.segments[{i}].end_s={end} 超出素材时长 {max_dur:.2f}s")
+            desc = seg.get("description")
+            if not isinstance(desc, str) or len(desc.strip()) < 4:
+                raise OperatorError("INVALID_ARGUMENT", f"analysis.segments[{i}].description 必须具体描述该时间段的画面/声音内容")
+            item: Dict[str, Any] = {
+                "start_s": round(start, 3), "end_s": round(end, 3), "description": desc.strip(),
+                "visual": str(seg.get("visual") or "").strip(),
+                "audio": str(seg.get("audio") or "").strip(),
+                "usage": str(seg.get("usage") or "").strip(),
+                "on_screen_text": str(seg.get("on_screen_text") or "").strip(),
+            }
+            if "confidence" in seg and seg["confidence"] is not None:
+                item["confidence"] = _as_number(seg["confidence"], f"analysis.segments[{i}].confidence", 0.0, 1.0)
+            normalized["segments"].append(item)
+    kind = (asset or {}).get("kind") or normalized.get("content_type")
+    if kind in ("video", "audio") and not normalized["segments"]:
+        raise OperatorError("INVALID_ARGUMENT", "视频/音频素材的 analysis.segments 不能为空：必须按时间给出分段详细描述")
+    return normalized
+
+
+def record_asset_analysis(project: Dict[str, Any], asset_id: str, analysis: Dict[str, Any]) -> Dict[str, Any]:
+    asset = find_asset(project, asset_id=asset_id)
+    normalized = validate_asset_analysis(analysis, asset=asset)
+    asset["analysis"] = normalized
+    asset["analysis_status"] = "model_analyzed"
+    asset["analyzed_at"] = now_iso()
+    return asset
+
+
 def compile_ready_errors(project: Dict[str, Any]) -> List[str]:
     errors: List[str] = []
     required = ("task_goal", "materials", "edit_plan")
@@ -509,6 +672,30 @@ def compile_ready_errors(project: Dict[str, Any]) -> List[str]:
         errors.append("至少需要一条含片段的视频轨道才能编译")
     if len(project.get("tracks", [])) < 1:
         errors.append("project 没有轨道")
+    # 逐个素材模型分析门禁：所有被引用的视频/音频素材都必须有 model_analyzed 的详细描述，
+    # 只做 ffprobe/抽帧等技术解析不够，避免 Agent 凭文件名/时长直接粗剪。
+    assets_by_path: Dict[str, Dict[str, Any]] = {}
+    for asset in project.get("assets") or []:
+        if asset.get("path"):
+            assets_by_path[str(Path(str(asset["path"])).expanduser().resolve())] = asset
+    checked: set = set()
+    for tr in project.get("tracks", []):
+        if tr.get("type") == "text":
+            continue
+        for seg in tr.get("segments", []):
+            raw_path = seg.get("path")
+            if not raw_path:
+                continue
+            key = str(Path(str(raw_path)).expanduser().resolve())
+            if key in checked:
+                continue
+            checked.add(key)
+            name = Path(key).name
+            asset = assets_by_path.get(key)
+            if asset is None:
+                errors.append(f"素材 {name} 尚未逐个分析：需先调用 jy_asset_prepare_analysis 与 jy_asset_record_analysis")
+            elif asset.get("analysis_status") != "model_analyzed":
+                errors.append(f"素材 {name} 仅有技术解析，缺少模型逐个描述（analysis_status={asset.get('analysis_status')}）")
     return errors
 
 
@@ -542,6 +729,28 @@ def validate_project(project: Dict[str, Any], catalog: Optional[Dict[str, Any]] 
     for c in cps:
         if c.get("status") not in CONFIRMATION_STATUSES:
             errors.append(f"确认点 {c.get('point')} 状态非法")
+    assets = project.get("assets")
+    if assets is not None:
+        if not isinstance(assets, list):
+            errors.append("assets 必须是列表")
+        else:
+            seen_asset_ids: set = set()
+            for i, asset in enumerate(assets):
+                if not isinstance(asset, dict):
+                    errors.append(f"assets[{i}] 必须是对象")
+                    continue
+                aid = asset.get("asset_id")
+                if not isinstance(aid, str) or not aid:
+                    errors.append(f"assets[{i}].asset_id 非法")
+                elif aid in seen_asset_ids:
+                    errors.append(f"素材 asset_id 重复：{aid}")
+                seen_asset_ids.add(aid)
+                if not asset.get("path"):
+                    errors.append(f"assets[{i}].path 为空")
+                if asset.get("analysis_status") not in ASSET_ANALYSIS_STATUSES:
+                    errors.append(f"assets[{i}].analysis_status 非法：{asset.get('analysis_status')!r}")
+                if asset.get("analysis_status") == "model_analyzed" and not isinstance(asset.get("analysis"), dict):
+                    errors.append(f"assets[{i}] 标记为 model_analyzed 但缺少 analysis")
     track_ids: set = set()
     clip_ids: set = set()
     effects_names = {e.get("name") for e in (catalog or {}).get("video_effects", [])} if catalog else None

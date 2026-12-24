@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -14,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .constants import PACKAGE_ROOT, resources_dir
-from .models import OperatorError
+from .models import OperatorError, now_iso
 
 
 def load_catalog() -> Dict[str, Any]:
@@ -274,6 +276,253 @@ def probe_media(path: str | Path) -> Dict[str, Any]:
     if video and video.get("duration_s") is not None:
         result["duration_s"] = max(float(result.get("duration_s") or 0.0), video["duration_s"]) if result.get("duration_s") is None else result["duration_s"]
     return result
+
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv", ".wmv", ".mts"}
+AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".wma", ".opus"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+TEXT_EXTS = {".txt", ".md", ".srt", ".vtt", ".json", ".csv"}
+
+
+def media_kind(path: str | Path) -> str:
+    ext = Path(path).suffix.lower()
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    if ext in IMAGE_EXTS:
+        return "image"
+    if ext in TEXT_EXTS:
+        return "text"
+    return "unknown"
+
+
+def asset_id_for_path(path: str | Path) -> str:
+    p = Path(path).expanduser().resolve()
+    return "ast_" + hashlib.sha1(str(p).encode("utf-8")).hexdigest()[:10]
+
+
+def _dedupe_float(values: List[float], tolerance: float = 0.05) -> List[float]:
+    out: List[float] = []
+    for v in sorted(values):
+        if not out or abs(v - out[-1]) > tolerance:
+            out.append(v)
+    return out
+
+
+def _detect_scene_cuts(path: Path, threshold: float, duration_s: float) -> List[float]:
+    """Return scene-change timestamps (seconds) using ffmpeg's scene score."""
+    if duration_s <= 0.1:
+        return []
+    cmd = [
+        ffmpeg_exe(), "-hide_banner", "-nostats", "-i", str(path),
+        "-filter_complex", f"select='gt(scene,{float(threshold):.3f})',showinfo",
+        "-an", "-f", "null", "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    if proc.returncode != 0:
+        raise OperatorError("SCENE_DETECT_FAILED", f"ffmpeg 镜头检测失败：{(proc.stderr or '')[-400:]}")
+    text = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    cuts = []
+    for m in re.finditer(r"pts_time:([0-9]+(?:\.[0-9]+)?)", text):
+        t = float(m.group(1))
+        if 0.08 < t < duration_s - 0.08:
+            cuts.append(round(t, 3))
+    return _dedupe_float(cuts)[:80]
+
+
+def _scene_segments(duration_s: float, cuts: List[float], max_frames: int, min_scene_s: float = 0.5) -> List[tuple]:
+    """Build representative time ranges covering the whole clip."""
+    duration_s = max(0.0, float(duration_s or 0.0))
+    if duration_s <= 0:
+        return [(0.0, 0.0)]
+    boundaries = [0.0]
+    for c in cuts:
+        if c - boundaries[-1] >= min_scene_s and duration_s - c >= 0.2:
+            boundaries.append(c)
+    boundaries.append(duration_s)
+    segs = [(round(boundaries[i], 3), round(boundaries[i + 1], 3)) for i in range(len(boundaries) - 1)]
+    segs = [(a, b) for a, b in segs if b - a > 0.05]
+    if not segs:
+        return [(0.0, round(duration_s, 3))]
+    # 单镜头长素材也按均匀时间采样，保证模型能看清前后变化。
+    if len(segs) == 1 and duration_s > 4.0:
+        n = min(max_frames, max(2, int(math.ceil(duration_s / 4.0))))
+        step = duration_s / n
+        segs = [(round(i * step, 3), round((i + 1) * step, 3)) for i in range(n)]
+    if len(segs) > max_frames:
+        # 切点过多时按时间均匀采样，保留覆盖全片的代表段。
+        step = duration_s / max_frames
+        segs = [(round(i * step, 3), round((i + 1) * step, 3)) for i in range(max_frames)]
+    return segs
+
+
+def _extract_frame(path: Path, at_s: float, out_path: Path) -> str:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error",
+        "-ss", f"{max(0.0, float(at_s)):.3f}", "-i", str(path),
+        "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "3", str(out_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    if proc.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+        raise OperatorError("FRAME_EXTRACT_FAILED", f"代表帧提取失败（{at_s:.2f}s）：{(proc.stderr or '')[-300:]}")
+    return str(out_path)
+
+
+def _audio_info(path: Path, duration_s: float) -> Dict[str, Any]:
+    info: Dict[str, Any] = {"loudness": None, "silences": [], "warnings": []}
+    try:
+        info["loudness"] = measure_loudness(path)
+    except OperatorError as exc:
+        info["warnings"].append(exc.message)
+    cmd = [
+        ffmpeg_exe(), "-hide_banner", "-nostats", "-i", str(path),
+        "-af", "silencedetect=noise=-35dB:d=0.4", "-f", "null", "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        text = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        starts: List[float] = []
+        silences: List[Dict[str, float]] = []
+        for line in text.splitlines():
+            m = re.search(r"silence_start:\s*(-?[0-9]+(?:\.[0-9]+)?)", line)
+            if m:
+                starts.append(max(0.0, float(m.group(1))))
+            m = re.search(r"silence_end:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*\|\s*silence_duration:\s*([0-9]+(?:\.[0-9]+)?)", line)
+            if m and starts:
+                silences.append({"start_s": round(starts.pop(0), 3), "end_s": round(float(m.group(1)), 3), "duration_s": round(float(m.group(2)), 3)})
+        for s in starts:
+            silences.append({"start_s": round(s, 3), "end_s": round(duration_s, 3), "duration_s": round(max(0.0, duration_s - s), 3)})
+        info["silences"] = silences
+    except Exception as exc:  # noqa: BLE001
+        info["warnings"].append(f"静音检测失败：{exc}")
+    return info
+
+
+def prepare_local_asset(
+    path: str | Path,
+    evidence_dir: str | Path,
+    max_frames: int = 8,
+    scene_threshold: float = 0.3,
+    min_scene_s: float = 0.5,
+) -> Dict[str, Any]:
+    """Deterministic, local-only technical analysis for ONE asset.
+
+    The output is intentionally factual: metadata, scene boundaries,
+    representative frame paths, loudness/silence and text preview. Semantic
+    descriptions must be filled by the host multimodal model through
+    jy_asset_record_analysis; this function never pretends to understand content.
+    """
+    p = Path(path).expanduser().resolve()
+    if not p.is_file():
+        raise OperatorError("MEDIA_NOT_FOUND", f"文件不存在：{p}")
+    try:
+        with p.open("rb") as fh:
+            fh.read(1)
+    except PermissionError as exc:
+        raise OperatorError("PERMISSION_DENIED", f"素材文件无读取权限：{p}", status="needs_user_action") from exc
+    except OSError as exc:
+        raise OperatorError("MEDIA_NOT_READABLE", f"素材文件无法读取：{p}（{exc}）", status="needs_user_action") from exc
+
+    max_frames = max(1, min(16, int(max_frames or 8)))
+    scene_threshold = min(0.95, max(0.05, float(scene_threshold if scene_threshold is not None else 0.3)))
+    min_scene_s = max(0.0, float(min_scene_s if min_scene_s is not None else 0.5))
+    kind = media_kind(p)
+    ev_dir = Path(evidence_dir).expanduser().resolve()
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    asset_id = asset_id_for_path(p)
+    technical: Dict[str, Any] = {
+        "asset_id": asset_id,
+        "path": str(p),
+        "name": p.name,
+        "kind": kind,
+        "size_bytes": p.stat().st_size,
+        "probe": None,
+        "scenes": [],
+        "scene_cuts_s": [],
+        "frames": [],
+        "audio": None,
+        "text": None,
+        "warnings": [],
+        "evidence_dir": str(ev_dir),
+        "technical_analyzed_at": now_iso(),
+    }
+
+    if kind == "text":
+        try:
+            raw = p.read_bytes()
+        except PermissionError as exc:
+            raise OperatorError("PERMISSION_DENIED", f"文本素材无读取权限：{p}", status="needs_user_action") from exc
+        text = raw.decode("utf-8-sig", errors="replace")
+        technical["text"] = {
+            "chars": len(text),
+            "lines": len(text.splitlines()),
+            "preview": text[:4000],
+            "truncated": len(text) > 4000,
+        }
+        return technical
+
+    if kind == "unknown":
+        # 扩展名未知时根据 ffprobe 判断；仍不支持则明确报错。
+        try:
+            probe = probe_media(p)
+        except OperatorError as exc:
+            raise OperatorError("UNSUPPORTED_MEDIA_TYPE", f"无法识别素材类型：{p.name}（{exc.message}）") from exc
+        if (probe.get("video") or {}).get("width") and (probe.get("video") or {}).get("nb_frames") == 1:
+            kind = "image"
+        elif probe.get("video"):
+            kind = "video"
+        elif probe.get("audio"):
+            kind = "audio"
+        else:
+            raise OperatorError("UNSUPPORTED_MEDIA_TYPE", f"不支持的素材类型：{p.name}")
+        technical["kind"] = kind
+
+    probe = probe_media(p)
+    technical["probe"] = probe
+    duration_s = float(probe.get("duration_s") or 0.0)
+    video = probe.get("video") or {}
+    if kind in ("video", "image"):
+        if kind == "image":
+            technical["scenes"] = [{
+                "index": 0, "start_s": 0.0, "end_s": 0.0,
+                "frame_timestamp_s": 0.0, "frame_path": str(p),
+            }]
+            technical["frames"] = [{"index": 0, "timestamp_s": 0.0, "frame_path": str(p)}]
+        else:
+            if video.get("duration_s") is not None:
+                duration_s = max(duration_s, float(video["duration_s"]))
+            cuts: List[float] = []
+            try:
+                cuts = _detect_scene_cuts(p, scene_threshold, duration_s)
+            except OperatorError as exc:
+                technical["warnings"].append(exc.message)
+            technical["scene_cuts_s"] = cuts
+            segs = _scene_segments(duration_s, cuts, max_frames=max_frames, min_scene_s=min_scene_s)
+            for idx, (start_s, end_s) in enumerate(segs):
+                ts = round((start_s + end_s) / 2.0, 3) if end_s > start_s else 0.0
+                frame_path = ev_dir / f"{asset_id}_frame_{idx:02d}.jpg"
+                try:
+                    _extract_frame(p, ts, frame_path)
+                except OperatorError as exc:
+                    technical["warnings"].append(exc.message)
+                    continue
+                scene = {
+                    "index": idx, "start_s": start_s, "end_s": end_s,
+                    "frame_timestamp_s": ts, "frame_path": str(frame_path),
+                }
+                technical["scenes"].append(scene)
+                technical["frames"].append({"index": idx, "timestamp_s": ts, "frame_path": str(frame_path)})
+            if not technical["frames"]:
+                technical["warnings"].append("未能提取任何代表帧，请检查 ffmpeg 与素材编码")
+
+    if probe.get("audio") or kind == "audio":
+        if not duration_s:
+            duration_s = float((probe.get("audio") or {}).get("duration_s") or 0.0)
+        technical["audio"] = _audio_info(p, duration_s)
+
+    return technical
 
 
 def measure_loudness(path: str | Path) -> Dict[str, Any]:

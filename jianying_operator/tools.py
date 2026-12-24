@@ -185,8 +185,31 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": _schema({"path": _STR}, ["path"]),
     },
     {
+        "name": "jy_asset_prepare_analysis",
+        "description": "对单个素材做本机技术解析：元数据、镜头切分、代表帧、音频响度/静音段、文本预览，并写入 project.json。确认点②素材范围确认后逐个素材调用；把返回的 frames/text.preview 交给宿主多模态模型逐帧分析，再用 jy_asset_record_analysis 写入详细描述。",
+        "inputSchema": _schema({
+            "project_id": _STR,
+            "path": {**_STR, "description": "单个本地素材路径（视频/音频/图片/文本）"},
+            "max_frames": {**_INT, "default": 8, "description": "最多提取的代表帧数（1~16，默认 8）"},
+            "scene_threshold": {**_NUM, "default": 0.3, "description": "ffmpeg 镜头切换阈值（0.05~0.95，默认 0.3）"},
+            "min_scene_s": {**_NUM, "default": 0.5, "description": "最短镜头段秒数（默认 0.5）"},
+        }, ["project_id", "path"]),
+    },
+    {
+        "name": "jy_asset_record_analysis",
+        "description": "把宿主多模态模型对单个素材的详细分析写回 project.json。必须逐素材调用：summary（≥10 字详细描述主体/场景/动作/景别/运镜/光线色彩/画质/情绪）、tags、subjects、actions、setting、shot_types、camera_motion、mood、quality、segments（视频/音频必填，按时间给 start_s/end_s/description/visual/audio/usage）、suggested_role、risks、on_screen_text。只做技术解析未写本描述的素材会阻断编译。",
+        "inputSchema": _schema({
+            "project_id": _STR,
+            "asset_id": {**_STR, "description": "jy_asset_prepare_analysis 返回的 asset_id"},
+            "analysis": {
+                "type": "object",
+                "description": "结构化详细分析：{summary, content_type?, subjects?, actions?, setting?, shot_types?, camera_motion?, mood?, tags, quality?:{score?,issues?}, segments?:[{start_s,end_s,description,visual?,audio?,usage?,on_screen_text?,confidence?}], suggested_role?, risks?, on_screen_text?, analyzed_by?}",
+            },
+        }, ["project_id", "asset_id", "analysis"]),
+    },
+    {
         "name": "jy_media_probe",
-        "description": "ffprobe 检查单个音视频素材的分辨率、帧率、时长与音轨信息。",
+        "description": "ffprobe 检查单个音视频素材的分辨率、帧率、时长与音轨信息。仅技术元数据，不做内容分析；内容分析请用 jy_asset_prepare_analysis + jy_asset_record_analysis。",
         "inputSchema": _schema({"path": _STR}, ["path"]),
     },
     {

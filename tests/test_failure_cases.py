@@ -49,11 +49,25 @@ class FailureCaseTests(unittest.TestCase):
     def _call(self, tool, **kwargs):
         return self.svc.call_tool(tool, kwargs, client="unittest")
 
+    def _record_analysis(self, pid, path):
+        prep = self._call("jy_asset_prepare_analysis", project_id=pid, path=str(path), max_frames=2)
+        asset = prep["asset"]
+        duration = float((asset["technical"].get("probe") or {}).get("duration_s") or 1.0)
+        self._call("jy_asset_record_analysis", project_id=pid, asset_id=asset["asset_id"], analysis={
+            "summary": "自动化失败用例夹具：纯色测试视频，固定镜头、无人物动作、无音频内容。",
+            "tags": ["测试夹具", "纯色"],
+            "subjects": ["纯色画面"], "actions": [], "shot_types": ["固定镜头"], "camera_motion": "固定",
+            "quality": {"score": 80, "issues": []},
+            "segments": [{"start_s": 0.0, "end_s": round(duration, 3), "description": "全片单一纯色背景，无切换无动作。", "visual": "纯色", "usage": "测试占位"}],
+            "suggested_role": "broll", "risks": [],
+        })
+
     def _make_compiled(self):
         created = self._call("jy_project_create", name="失败用例项目", output_dir=str(self.tmp / "out"))
         pid = created["project_id"]
         self._call("jy_project_add_track", project_id=pid, track_type="video", track_id="V1")
         self._call("jy_project_add_video_clip", project_id=pid, track_id="V1", path=str(self.assets / "main.mp4"), duration_us=1_000_000)
+        self._record_analysis(pid, self.assets / "main.mp4")
         for point in ("task_goal", "materials", "edit_plan"):
             self._call("jy_project_confirm", project_id=pid, point=point, decision="confirmed", summary="确认")
         res = self._call("jy_draft_compile", project_id=pid)
@@ -75,6 +89,7 @@ class FailureCaseTests(unittest.TestCase):
         media = self.tmp / "temp_media.mp4"
         shutil.copyfile(self.assets / "main.mp4", media)
         self._call("jy_project_add_video_clip", project_id=pid, track_id="V1", path=str(media), duration_us=1_000_000)
+        self._record_analysis(pid, media)
         for point in ("task_goal", "materials", "edit_plan"):
             self._call("jy_project_confirm", project_id=pid, point=point, decision="confirmed", summary="确认")
         media.unlink()
