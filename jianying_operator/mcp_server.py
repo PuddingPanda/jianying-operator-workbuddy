@@ -8,11 +8,12 @@ to the single-instance local daemon.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Optional
+from typing import Any, BinaryIO, Dict, List, Optional
 
 from .constants import APP_NAME, VERSION, default_data_dir
 from .models import OperatorError
@@ -59,6 +60,33 @@ def _error(req_id: Any, code: int, message: str, data: Any = None) -> Dict[str, 
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
 
 
+def _frame_image_blocks(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Attach representative frames as MCP image content so the host model can actually see them."""
+    asset = result.get("asset") if isinstance(result, dict) else None
+    technical = (asset or {}).get("technical") or {}
+    frames = technical.get("frames") or []
+    blocks: List[Dict[str, Any]] = []
+    for item in frames[:16]:
+        raw_path = item.get("frame_path") if isinstance(item, dict) else None
+        if not raw_path:
+            continue
+        p = Path(str(raw_path))
+        try:
+            if not p.is_file() or p.stat().st_size > 8_000_000:
+                continue
+            data = p.read_bytes()
+        except OSError:
+            continue
+        suffix = p.suffix.lower()
+        mime = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(suffix, "image/jpeg")
+        blocks.append({
+            "type": "image",
+            "data": base64.b64encode(data).decode("ascii"),
+            "mimeType": mime,
+        })
+    return blocks
+
+
 class McpProxy:
     def __init__(self, data_dir: Path, client: str):
         self.data_dir = Path(data_dir).expanduser().resolve()
@@ -102,8 +130,12 @@ class McpProxy:
             try:
                 result = rpc.call_tool(name, arguments, data_dir=self.data_dir, client=self.client)
                 text = json.dumps(result, ensure_ascii=False, default=str)
+                content: List[Dict[str, Any]] = [{"type": "text", "text": text}]
+                if name == "jy_asset_prepare_analysis":
+                    # 逐个素材分析的关键：让宿主多模态模型直接收到代表帧图像，而不是只拿到文件路径。
+                    content.extend(_frame_image_blocks(result))
                 # structuredContent 供支持结构化输出的宿主使用；text 供通用宿主读取。
-                return _response(req_id, {"content": [{"type": "text", "text": text}], "structuredContent": result, "isError": False})
+                return _response(req_id, {"content": content, "structuredContent": result, "isError": False})
             except OperatorError as exc:
                 payload = exc.to_dict()
                 return _response(req_id, {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}], "isError": True})

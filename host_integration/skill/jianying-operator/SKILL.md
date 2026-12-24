@@ -75,8 +75,8 @@ description: "剪映 Operator——本地剪映专业版操作插件（jy_* MCP 
 
 对用户确认采用的每个素材逐个执行，**不得批量套模板、不得只看文件名/时长下结论**：
 
-1. 调用 `jy_asset_prepare_analysis(project_id, path, max_frames=8)`：本机解析元数据、镜头切分、代表帧、音频响度/静音段、文本预览，返回 `asset_id` 与 `technical.frames`；此时 `analysis_status=technical_only`。
-2. 若要把代表帧/画面发给云端多模态模型（L3），先明确列出素材与帧用途并取得用户同意；同意后用宿主模型**逐帧查看**每个素材的代表帧（视频可看多帧，长素材可提高 `max_frames`），文本素材读 `text.preview`，有转写/文稿时结合转写。
+1. 调用 `jy_asset_prepare_analysis(project_id, path, max_frames=8)`：本机解析元数据、镜头切分、代表帧、音频响度/静音段、文本预览，返回 `asset_id` 与 `technical.frames`；该 MCP 工具结果的 `content` 会同时附带代表帧 `image` 内容块，供多模态模型直接查看；此时 `analysis_status=technical_only`。
+2. 若要把代表帧/画面发给云端多模态模型（L3），先明确列出素材与帧用途并取得用户同意；同意后必须逐个素材查看工具返回的代表帧图像（或 `technical.frames` 路径），长素材可提高 `max_frames`；文本素材读 `text.preview`，有转写/文稿时结合转写。禁止不看画面仅凭文件名/时长写描述。
 3. 调用 `jy_asset_record_analysis(project_id, asset_id, analysis)` 写回**该素材专属**的详细描述。至少包含：
    - `summary`：≥10 字的具体描述（主体、场景、动作、景别、运镜、光线/色彩、画质、情绪，避免空话）；
    - `tags`：≥1 个具体内容标签；`subjects`、`actions`、`setting`、`shot_types`、`camera_motion`、`mood`、`quality.score/issues`；
