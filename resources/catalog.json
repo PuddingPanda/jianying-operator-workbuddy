@@ -1,0 +1,32 @@
+{
+  "verified_on": {
+    "jianying_version": "12.1.0.15067",
+    "probe_date": "2026-12-24",
+    "notes": "仅包含第 0 阶段实测存活的资源；不按名称猜测未验证 ID。"
+  },
+  "transitions": [
+    {
+      "name": "叠化",
+      "effect_id": "322577",
+      "default_duration_us": 500000,
+      "py_enum": "TransitionType.叠化"
+    }
+  ],
+  "video_effects": [
+    {
+      "name": "模糊",
+      "effect_id": "634025",
+      "py_enum": "VideoSceneEffectType.模糊"
+    }
+  ],
+  "keyframe_properties": [
+    "alpha",
+    "scale_x",
+    "scale_y",
+    "rotation",
+    "transform_x",
+    "transform_y",
+    "volume"
+  ],
+  "fonts": []
+}

@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "jianying-operator": {
+      "type": "stdio",
+      "command": "{{PYTHON}}",
+      "args": [
+        "-m",
+        "jianying_operator.mcp_server",
+        "--data-dir",
+        "{{DATA_DIR}}",
+        "--client",
+        "workbuddy"
+      ],
+      "env": {
+        "PYTHONPATH": "{{OPERATOR_ROOT}}",
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}

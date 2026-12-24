@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+data/
+*.sqlite3
+*.log
+tests/scratch_*
+host_integration/mcp.rendered.json
+.DS_Store
