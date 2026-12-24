@@ -52,6 +52,16 @@ def _read_info(data_dir: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _background_python() -> str:
+    """Prefer pythonw.exe on Windows so daemon/stdio helpers never open a console window."""
+    exe = Path(sys.executable)
+    if os.name == "nt":
+        pyw = exe.with_name("pythonw.exe")
+        if pyw.is_file():
+            return str(pyw)
+    return str(exe)
+
+
 def spawn_daemon(data_dir: Path) -> subprocess.Popen:
     data_dir = Path(data_dir).expanduser().resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -59,17 +69,16 @@ def spawn_daemon(data_dir: Path) -> subprocess.Popen:
     env["PYTHONPATH"] = str(PACKAGE_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
     env["JY_OPERATOR_DATA_DIR"] = str(data_dir)
     env["PYTHONIOENCODING"] = "utf-8"
-    cmd = [sys.executable, "-m", "jianying_operator.daemon", "--data-dir", str(data_dir)]
-    creationflags = 0
-    if os.name == "nt":
-        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP：代理退出后守护进程仍存活。
-        creationflags = 0x00000008 | 0x00000200
+    env["PYTHONUNBUFFERED"] = "1"
+    cmd = [_background_python(), "-m", "jianying_operator.daemon", "--data-dir", str(data_dir)]
     kwargs: Dict[str, Any] = dict(
         cwd=str(PACKAGE_ROOT), env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
     )
     if os.name == "nt":
-        kwargs["creationflags"] = creationflags
+        # DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP + 无控制台：代理退出后守护进程继续存活，
+        # 且不会弹出黑色 python.exe 控制台窗口（空闲超时由 daemon 自行退出）。
+        kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
     else:
         kwargs["start_new_session"] = True
     return subprocess.Popen(cmd, **kwargs)

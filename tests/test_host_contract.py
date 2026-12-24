@@ -22,7 +22,7 @@ class HostContractTests(unittest.TestCase):
         report = contract_smoke.run_smoke(sys.executable)
         self.assertTrue(report.get("ok"), json.dumps(report, ensure_ascii=False))
         self.assertEqual(report["host"], contract_smoke.HOST_NAME)
-        self.assertEqual(report["tool_count"], 29)
+        self.assertEqual(report["tool_count"], 30)
         caps = report["capabilities"]
         self.assertEqual(len(caps["confirmation_points"]), 5)
         self.assertEqual(len(caps["fast_mode_redlines"]), 3)
@@ -36,7 +36,7 @@ class HostContractTests(unittest.TestCase):
         self.assertTrue(p.is_file(), p)
         t = p.read_text(encoding="utf-8")
         for needle in ("第 0 步", "五个确认点", "复述", "继续调整", "快速模式", "覆盖任何已有文件",
-                       "删除类操作", "L3", "不调用剪映智能助手", "不假成功", "jy_get_capabilities", "jy_asset_prepare_analysis", "jy_asset_record_analysis", "逐个素材", "model_analyzed"):
+                       "删除类操作", "L3", "不调用剪映智能助手", "不假成功", "jy_get_capabilities", "jy_asset_prepare_analysis", "jy_asset_record_analysis", "逐个素材", "model_analyzed", "jy_audio_tts", "联网", "配音", "配乐", "右键", "点击"):
             self.assertIn(needle, t)
 
 

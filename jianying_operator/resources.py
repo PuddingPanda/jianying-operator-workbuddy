@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -523,6 +524,95 @@ def prepare_local_asset(
         technical["audio"] = _audio_info(p, duration_s)
 
     return technical
+
+
+def synthesize_speech(
+    text: str,
+    output_path: str | Path,
+    voice: str = "",
+    rate: int = 0,
+    volume: int = 100,
+    overwrite: bool = False,
+) -> Dict[str, Any]:
+    """Local Windows SAPI voiceover synthesis (no Jianying assistant, no cloud TTS required)."""
+    if os.name != "nt":
+        raise OperatorError("CAPABILITY_MISSING", "jy_audio_tts 仅支持 Windows 本机 SAPI 语音合成")
+    if not isinstance(text, str) or not text.strip():
+        raise OperatorError("INVALID_ARGUMENT", "text 不能为空")
+    text = text.strip()
+    if len(text) > 12000:
+        raise OperatorError("INVALID_ARGUMENT", "text 过长（最多 12000 字符），请分段合成")
+    rate = int(rate)
+    volume = int(volume)
+    if not -10 <= rate <= 10:
+        raise OperatorError("INVALID_ARGUMENT", "rate 需在 -10~10")
+    if not 0 <= volume <= 100:
+        raise OperatorError("INVALID_ARGUMENT", "volume 需在 0~100")
+    out = Path(output_path).expanduser().resolve()
+    if out.suffix.lower() != ".wav":
+        out = out.with_suffix(".wav")
+    if out.exists() and not overwrite:
+        raise OperatorError("CONFLICT", f"配音输出已存在：{out}；如需覆盖请先取得用户同意并传 overwrite=true", status="needs_user_action")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ps = shutil.which("powershell.exe") or shutil.which("powershell")
+    if not ps:
+        raise OperatorError("CAPABILITY_MISSING", "未找到 powershell.exe，无法调用 Windows SAPI 语音合成")
+
+    work = Path(tempfile.mkdtemp(prefix="jyop_tts_"))
+    try:
+        text_file = work / "text.txt"
+        text_file.write_text(text, encoding="utf-8")
+        script_file = work / "tts.ps1"
+        script_file.write_text(r'''
+param([string]$TextFile,[string]$OutFile,[string]$Voice,[int]$Rate,[int]$Volume)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Speech
+$text = [System.IO.File]::ReadAllText($TextFile, [System.Text.Encoding]::UTF8)
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+  $voices = @($s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo.Name })
+  if ($Voice -and $Voice.Trim()) {
+    $term = $Voice.Trim()
+    $match = $voices | Where-Object { $_ -eq $term -or $_ -like "*$term*" } | Select-Object -First 1
+    if (-not $match) { throw ("voice not found: " + $term + "; available: " + ($voices -join ', ')) }
+    $s.SelectVoice($match)
+  } else {
+    $zh = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like 'zh*' } | Select-Object -First 1
+    if ($zh) { $s.SelectVoice($zh.VoiceInfo.Name) }
+  }
+  $s.Rate = [Math]::Max(-10, [Math]::Min(10, $Rate))
+  $s.Volume = [Math]::Max(0, [Math]::Min(100, $Volume))
+  $s.SetOutputToWaveFile($OutFile)
+  $s.Speak($text)
+  Write-Output $s.Voice.Name
+} finally {
+  $s.Dispose()
+}
+''', encoding="utf-8-sig")
+        cmd = [
+            ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+            "-File", str(script_file), "-TextFile", str(text_file), "-OutFile", str(out),
+            "-Voice", str(voice or ""), "-Rate", str(rate), "-Volume", str(volume),
+        ]
+        kwargs: Dict[str, Any] = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        proc = subprocess.run(cmd, **kwargs)
+        if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
+            detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-600:]
+            raise OperatorError("TTS_FAILED", f"Windows SAPI 语音合成失败：{detail}")
+        used_voice = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else (voice or "auto")
+        return {
+            "output_path": str(out),
+            "voice": used_voice,
+            "rate": rate,
+            "volume": volume,
+            "chars": len(text),
+            "size_bytes": out.stat().st_size,
+            "probe": probe_media(out),
+        }
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def measure_loudness(path: str | Path) -> Dict[str, Any]:

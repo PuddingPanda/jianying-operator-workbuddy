@@ -123,6 +123,19 @@ class Phase1ModelTests(unittest.TestCase):
         self.assertIn("第一句口播文案", text_prep["asset"]["technical"]["text"]["preview"])
         self.assertEqual(text_prep["asset"]["technical"]["frames"], [])
 
+    @unittest.skipUnless(os.name == "nt", "Windows SAPI only")
+    def test_audio_tts_tool_generates_and_refuses_overwrite(self):
+        out = self.tmp / "tts" / "voice.wav"
+        res = self._call("jy_audio_tts", text="大家好，这是剪映插件配音测试。", output_path=str(out), voice="Huihui")
+        self.assertEqual(res["tool_status"], "ok")
+        self.assertTrue(out.is_file() and out.stat().st_size > 1000)
+        self.assertTrue(res["probe"])
+        with self.assertRaises(OperatorError) as ctx:
+            self._call("jy_audio_tts", text="重复输出测试", output_path=str(out))
+        self.assertEqual(ctx.exception.code, "CONFLICT")
+        res2 = self._call("jy_audio_tts", text="覆盖输出测试", output_path=str(out), overwrite=True)
+        self.assertTrue(res2["size_bytes"] > 1000)
+
     def test_project_lifecycle_confirmation_and_rollback(self):
         created = self._call("jy_project_create", name="单测项目", goal="验证 project.json", output_dir=str(self.tmp / "out"))
         pid = created["project_id"]

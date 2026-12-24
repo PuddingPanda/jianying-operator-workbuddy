@@ -13,8 +13,9 @@ description: "剪映 Operator——本地剪映专业版操作插件（jy_* MCP 
 2. **`project.json` 是唯一事实源**，剪映草稿只是编译产物；所有剪辑修改通过 `jy_project_*` 工具写入并产生 revision，不手写草稿 JSON。
 3. **未获用户明确确认前，不执行任何写操作**：不创建项目、不扫描素材、不编译草稿、不打开剪映、不导出。
 4. **不假成功**：工具返回 `needs_user_action` / `needs_gui` / `failed` / `isError` 时，如实告知原因、证据和下一步；不口头宣称已完成。
-5. **原始素材只读、不出本机**；不覆盖原素材。特效/转场/字体只能从 `jy_get_capabilities` 返回的本机实测白名单里选，绝不凭名称编造 ID 或虚构效果。调用工具前以 `tools/list` 的 schema 为准，禁止编造不存在的 `jy_*` 工具名。
+5. **原始素材只读、不出本机**；不覆盖原素材。`jy_project_add_effect` / `jy_project_add_transition` 等编译工具只接受 `jy_get_capabilities` 返回的本机实测白名单，绝不凭名称编造 ID。白名单外的剪映功能（更多特效/转场/模板/滤镜/贴纸/花字/蒙版/画中画等）按下方「全功能覆盖」通过宿主 Windows 界面操作完成，不得虚构已应用。
 6. **必须逐个素材调用模型能力做内容分析**：禁止只看文件名、时长、分辨率就写分析或制定剪辑方案；每个拟用素材都要有 `analysis_status=model_analyzed` 的详细描述（主体、场景、动作、景别、运镜、光线色彩、画质、情绪、分段内容与可用片段），否则 `jy_project_validate` / `jy_draft_compile` 会阻断编译。
+7. **善用宿主能力**：宿主提供联网搜索/模型创作/音乐或音频生成/Windows 桌面操作时，按下方规范用于文案口播稿创作、缺省配音配乐和剪映界面操作；没有对应能力时如实说明并给出可手动执行的步骤，不假装调用。
 
 ## 第 0 步：新任务首次响应（每个任务只做一次）
 
@@ -84,18 +85,58 @@ description: "剪映 Operator——本地剪映专业版操作插件（jy_* MCP 
    - `suggested_role`（主口播/B-roll/氛围空镜/音乐等）、`risks`（模糊、遮挡、水印、抖动、版权/肖像风险等）、`on_screen_text`（画面可见文字/字幕）。
 4. 所有拟用素材都达到 `analysis_status=model_analyzed` 后，才能把详细分析作为依据提交确认点③剪辑方案；未分析的素材不得写入片段，无法编译。
 
+## 剪映全功能覆盖与 Windows 界面操作（宿主能力）
+
+插件内的 `jy_project_*` 编译工具只封装了已验证的白名单特效/转场/关键帧属性，完整的剪映专业版功能远不止这些。宿主提供 Windows 桌面操作能力（截屏、点击、双击、右键点击、拖拽、滚动、键盘输入）时，按以下规则覆盖：
+
+1. **先查目录，再用界面**：先用 `jy_get_capabilities` 看 `catalog` 白名单；白名单能表达的用 `jy_*` 工具确定性完成。
+2. **白名单之外的功能**（更多特效、转场、模板、滤镜、调节/调色、贴纸、花字、文字模板、蒙版、画中画、抠像、变速/曲线变速、音频降噪/变声、封面、导出参数等）：先向用户复述要在剪映界面里做什么及是否涉及会员/下载，得到确认后用宿主 Windows 操作工具在剪映界面中搜索、预览、应用：
+   - 每次操作前先截图确认当前界面和焦点窗口（剪映专业版，不是网页/聊天窗口）；每次关键操作后截图确认结果；
+   - 点击、双击、右键、拖拽都要基于截图中的实际元素，不盲点固定坐标；找不到元素时重新截图或报告 `needs_gui`；
+   - 不确定的效果先用预览/播放查看，确认后再应用；
+   - 模板只能作为参考或用户在界面中主动选择使用；涉及付费/会员/下载资源必须先告知并得到确认。
+3. **与 `project.json` 的关系**：手工界面修改属于「草稿后期」，必须在 `project.json` 的 notes/操作摘要中记录改了什么（工具名、素材、参数、时间点），避免之后 `jy_draft_compile(replace=true)` 覆盖掉手工修改；需要保留手工修改时先告知用户，不得悄悄重新编译覆盖。
+4. 界面操作后仍用 `jy_export_video` 或剪映导出，再用 `jy_validate_export` / `jy_measure_loudness` / `jy_media_probe` 验证，不能只凭界面截图宣称导出成功。
+
+## 文案、口播稿与联网资料创作（宿主模型能力）
+
+用户没有提供文案/口播稿，或希望优化标题、开头、脚本时：
+
+1. 先基于逐个素材的 `model_analyzed` 描述（画面内容、可用分段、时长）确定成片主题和结构，不脱离素材空写。
+2. 使用宿主模型的创作能力并调用宿主提供的联网搜索工具（如果可用）检索必要的事实、背景、风格参考；只向搜索发送任务必需的文本关键词，不发送原始素材/代表帧/本机路径。引用网络资料时向用户标明来源链接，不编造事实、数据和引语。
+3. 输出 2～3 组可选择的方案（标题/开头钩子/口播稿正文/字幕分句/建议时长），标出推荐项及理由，请用户选择或修改；确认后才用于字幕、配音和剪辑。
+4. 口播稿确认后若需要配音：调用 `jy_audio_tts`（见下节）。若宿主没有联网搜索能力，明确说明是基于现有素材与模型知识原创，不假称查过网络。
+
+## 缺省配音与配乐
+
+确认点③剪辑方案中必须明确「用户是否提供配音/配乐」，未提供时给 2～3 个候选并让用户选，不默认静默添加，也不默认放弃：
+
+1. **配音（人声口播）候选**：
+   - A. 本机 AI 配音：确认口播稿后调用 `jy_audio_tts(text, output_path, voice?, rate?, volume?)`，使用 Windows 内置 SAPI 语音合成 WAV（中文默认选 zh-CN 语音；可指定 Huihui/Yaoyao/Kangkang 等）；生成后调用 `jy_asset_prepare_analysis` + `jy_asset_record_analysis` 登记为 audio 素材，再入轨；
+   - B. 用户自己录音/提供音频；
+   - C. 不做口播，仅字幕（需在方案中写明）。
+   - 已有输出文件时 `jy_audio_tts` 默认拒绝覆盖，必须取得用户同意后才传 `overwrite=true`；生成后检查时长与响度，必要时调整语速或分段重新合成。
+2. **配乐/BGM 候选**：
+   - A. 用户提供音乐；
+   - B. 宿主具备音乐/音频生成工具时，按确认点③的风格、情绪、时长生成 BGM，生成后同样登记为 audio 素材；
+   - C. 宿主联网搜索免版权/可商用素材：先确认来源与授权，下载到项目目录前征得用户同意，不下载版权不明音乐；
+   - D. 纯环境音/无配乐（方案中写明）。
+   - 若宿主没有上述生成/搜索能力，如实告知，请用户提供音乐文件，不得假装已生成配乐。
+3. BGM 入轨后用 `jy_project_update_clip` 设置低于口播的音量、淡入淡出，并用 `jy_measure_loudness` 检查成片响度与真峰值；避免削波。
+
 ## 工具调用顺序（标准工作流）
 
 1. 首次可调用 `jy_get_capabilities`：确认剪映版本门禁（基线 12.1.0.15067，12.1.x 兼容但需重跑探针）、草稿根、实测资源白名单、确认规则与 `asset_analysis_rule`。
 2. 确认点 ① 用户确认后：`jy_project_create`（默认 `mode=standard`；画布默认 1080×1920@30，或用 `jy_project_set_output` 按用户要求设置）。
 3. 只读扫描用户指定素材（仅用户给出路径）；确认点 ② 确认采用范围后，逐个素材调用 `jy_asset_prepare_analysis`。
 4. 按 L3 规则取得用户同意后，宿主多模态模型逐个素材查看代表帧/文本，调用 `jy_asset_record_analysis` 写入详细描述；确认 `project.json.assets` 中所有拟用素材均为 `model_analyzed`。
-5. 确认点 ③ 确认后：`jy_project_add_track` / `jy_project_add_video_clip` / `jy_project_add_audio_clip` / `jy_project_add_text_clip` 把素材和字幕写进 `project.json`（入出点须依据已完成的分段描述），用 `jy_project_update_clip` 调整入出点、音量、淡入淡出、位置缩放等。
-6. `jy_project_validate` 检查（含逐素材分析门禁）；`jy_draft_compile` 生成**新建明文草稿**（MVP 只支持新建明文草稿，不读写加密现有草稿；剪映打开后会加密，重开前需 `replace=true` 重新编译）。
-7. `jy_draft_open` 打开剪映预览；涉及 L3 画面给云端模型前必须先征得同意。
-8. 确认点 ④ 确认后：按白名单用 `jy_project_add_effect` / `jy_project_add_transition` / `jy_project_add_keyframe` / `jy_project_update_clip` 添加特效、转场、关键帧、音量、淡入淡出等（精修「不调整」则跳过）；修改后重新 `jy_project_validate` + `jy_draft_compile`。
-9. 确认点 ⑤ 并预览确认后：`jy_export_video` 触发剪映 UI 导出；用 `jy_validate_export`、`jy_measure_loudness`、`jy_media_probe` 或工具返回的 ffprobe/响度结果做验收，未通过则如实报告。
-10. 收尾可用 `jy_draft_close` 关闭剪映编辑器；每次写操作后向用户简述 project revision、草稿名/路径（必要时）、证据目录或导出文件、失败/待用户动作项，需要审计时用 `jy_get_operation_log`。
+5. 确认点③前补齐创意素材：按「文案、口播稿与联网资料创作」生成候选文案/口播稿；用户没给配音/配乐时按「缺省配音与配乐」给出候选，确认后用 `jy_audio_tts` 合成配音并把生成的音频/音乐用 `jy_asset_prepare_analysis` + `jy_asset_record_analysis` 登记。
+6. 确认点 ③ 确认后：`jy_project_add_track` / `jy_project_add_video_clip` / `jy_project_add_audio_clip` / `jy_project_add_text_clip` 把素材和字幕写进 `project.json`（入出点须依据已完成的分段描述），用 `jy_project_update_clip` 调整入出点、音量、淡入淡出、位置缩放等。
+7. `jy_project_validate` 检查（含逐素材分析门禁）；`jy_draft_compile` 生成**新建明文草稿**（MVP 只支持新建明文草稿，不读写加密现有草稿；剪映打开后会加密，重开前需 `replace=true` 重新编译）。
+8. `jy_draft_open` 打开剪映预览；涉及 L3 画面给云端模型前必须先征得同意。
+9. 确认点 ④ 确认后：白名单内的精修用 `jy_project_add_effect` / `jy_project_add_transition` / `jy_project_add_keyframe` / `jy_project_update_clip`（精修「不调整」则跳过）；白名单外的特效/转场/模板/滤镜/贴纸/花字/蒙版/画中画等，按「剪映全功能覆盖」用宿主 Windows 界面操作完成并截图验证；修改后重新 `jy_project_validate` + `jy_draft_compile`（注意不要覆盖手工界面修改，除非用户确认）。
+10. 确认点 ⑤ 并预览确认后：`jy_export_video` 触发剪映 UI 导出；用 `jy_validate_export`、`jy_measure_loudness`、`jy_media_probe` 或工具返回的 ffprobe/响度结果做验收，未通过则如实报告。
+11. 收尾可用 `jy_draft_close` 关闭剪映编辑器；每次写操作后向用户简述 project revision、草稿名/路径（必要时）、证据目录或导出文件、失败/待用户动作项，需要审计时用 `jy_get_operation_log`。
 
 ## 失败与边界处理
 
@@ -106,3 +147,5 @@ description: "剪映 Operator——本地剪映专业版操作插件（jy_* MCP 
 - `needs_gui` / UI 导出失败：如实说明当前剪映界面状态与卡点，给出可执行的手动步骤；不得伪造导出成功。
 - 导出覆盖已有文件、删除类操作、云端发帧：即使快速模式也必须再次确认。
 - 输出默认 1080p H.264 MP4；字幕来自用户文稿或本地转写，不使用剪映智能助手。
+- 没有可用配音/配乐且宿主无对应生成工具时，明确告知并让用户选择自录音/自供音乐/纯字幕方案；不得静默忽略，也不得假装已生成。
+- 宿主 Windows 界面操作无法定位剪映控件时，重新截图确认焦点与窗口状态；仍失败则如实报告卡点，不盲点、不伪造操作成功。

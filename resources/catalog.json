@@ -28,5 +28,11 @@
     "transform_y",
     "volume"
   ],
-  "fonts": []
+  "fonts": [],
+  "feature_discovery": {
+    "compiler_whitelist_only": true,
+    "note": "以上是 jy_project_* 编译工具已实测的确定性白名单；剪映其余特效、转场、模板、滤镜、贴纸、花字、蒙版、画中画等功能不在白名单内，由宿主 Windows 桌面操作在剪映界面中搜索、预览、应用（需用户确认并截图验证，不构成确定性编译保证）。",
+    "ui_capabilities": ["截屏", "点击", "双击", "右键点击", "拖拽", "滚动", "键盘输入"],
+    "audio_fallback": "本机配音可用 jy_audio_tts（Windows SAPI，中文 zh-CN 语音），配乐可由用户提供或宿主音乐生成/免版权搜索（需用户确认授权）。"
+  }
 }

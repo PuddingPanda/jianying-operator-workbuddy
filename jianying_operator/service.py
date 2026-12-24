@@ -44,6 +44,7 @@ from .resources import (
     prepare_local_asset,
     probe_media,
     require_supported_jianying_version,
+    synthesize_speech,
     validate_export,
 )
 from .store import ProjectStore
@@ -140,6 +141,9 @@ class OperatorService:
                 "fast_mode_rule": "仅当用户明确说「开启快速模式/按推荐方案走」时才可调用 jy_project_set_mode(mode=fast, enabled_by_user=true)；不可由 Agent 推断。",
                 "fast_mode_redlines": ["覆盖任何已有文件", "把代表帧/截图发给云端模型", "删除类操作"],
                 "asset_analysis_rule": "确认点②素材范围确认后，逐个素材调用 jy_asset_prepare_analysis；宿主多模态模型逐帧查看代表帧/文本并用 jy_asset_record_analysis 写入详细描述；analysis_status 不为 model_analyzed 的引用素材会阻断编译。",
+                "audio_rule": "用户未提供配音/配乐时，确认点③必须给出 2~3 个候选（本机 SAPI 配音 jy_audio_tts / 用户录音 / 仅字幕；用户音乐 / 宿主音乐生成 / 免版权搜索 / 无配乐），经用户确认后执行并登记为 audio 素材；不调用剪映智能助手。",
+                "creative_rule": "文案/口播稿由宿主模型基于逐个素材分析创作；宿主有联网搜索能力时仅发送必要文本关键字查询并标明来源，不发送原始素材/代表帧；输出 2~3 个候选待用户确认。",
+                "full_feature_rule": "jy_project_* 编译工具仅支持 catalog 白名单；更多特效/转场/模板/滤镜/贴纸/花字/蒙版/画中画等由宿主 Windows 桌面操作（点击/双击/右键/拖拽/截图）在剪映界面完成，操作前确认用户意图与会员/下载风险，操作后截图验证并记录，不虚构已应用。",
                 "new_project_intake": "首次响应先简短说明能力，并列出必需信息（剪辑目标、素材路径）与非必需信息（时长/横竖屏/分辨率/风格/字幕/配音/配乐/输出格式）。",
             },
         }
@@ -562,6 +566,21 @@ class OperatorService:
         )
         res["status"] = res.pop("status", "ok")
         res["tool_status"] = "ok"
+        return res
+
+    def _tool_jy_audio_tts(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        _args(args, {"text", "output_path", "voice", "rate", "volume", "overwrite"}, {"text", "output_path"})
+        wording = _require_str(args, "text")
+        output_path = _require_str(args, "output_path")
+        res = synthesize_speech(
+            wording, output_path,
+            voice=str(args.get("voice") or ""),
+            rate=int(args.get("rate", 0)),
+            volume=int(args.get("volume", 100)),
+            overwrite=bool(args.get("overwrite", False)),
+        )
+        res["tool_status"] = "ok"
+        res["next_step"] = "请用 jy_asset_prepare_analysis 登记该 WAV 为音频素材，并在确认点③方案中说明配音语音/语速/时长。"
         return res
 
     def _tool_jy_measure_loudness(self, args: Dict[str, Any]) -> Dict[str, Any]:

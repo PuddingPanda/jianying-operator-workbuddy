@@ -68,6 +68,7 @@ class OperatorHTTPServer(ThreadingHTTPServer):
         self.serial_lock = threading.RLock()
         self.shutting_down = threading.Event()
         self.started_at = time.time()
+        self.last_activity = self.started_at
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -86,8 +87,14 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:  # noqa: N802
+        srv: OperatorHTTPServer = self.server  # type: ignore[assignment]
+        srv.last_activity = time.time()
         if self.path.split("?")[0] == "/health":
-            self._send(200, {"ok": True, "service": APP_NAME, "version": VERSION, "pid": os.getpid(), "started_at": self.server.runtime_info.get("started_at")})
+            self._send(200, {
+                "ok": True, "service": APP_NAME, "version": VERSION, "pid": os.getpid(),
+                "started_at": srv.runtime_info.get("started_at"),
+                "last_activity": srv.last_activity,
+            })
             return
         self._send(404, {"ok": False, "error": {"code": "NOT_FOUND", "message": "not found"}})
 
@@ -109,6 +116,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         srv: OperatorHTTPServer = self.server  # type: ignore[assignment]
+        srv.last_activity = time.time()
         if method == "shutdown":
             self._send(200, {"ok": True, "result": {"status": "shutting_down", "pid": os.getpid()}})
             srv.shutting_down.set()
@@ -189,6 +197,22 @@ def run_daemon(data_dir: Path) -> int:
         signal.signal(signal.SIGINT, _handle_sig)
     except Exception:  # noqa: BLE001
         pass
+
+    # 空闲自动退出：避免 MCP 宿主退出后留下永不结束的 python 进程。
+    try:
+        idle_timeout_s = float(os.environ.get("JY_DAEMON_IDLE_TIMEOUT_S", "1800"))
+    except ValueError:
+        idle_timeout_s = 1800.0
+    if idle_timeout_s > 0:
+        def _idle_watch() -> None:
+            while not httpd.shutting_down.wait(min(5.0, max(0.2, idle_timeout_s / 4.0))):
+                if time.time() - httpd.last_activity >= idle_timeout_s:
+                    logger.info("daemon idle for %.1fs; shutting down", idle_timeout_s)
+                    httpd.shutting_down.set()
+                    threading.Thread(target=httpd.shutdown, daemon=True).start()
+                    return
+
+        threading.Thread(target=_idle_watch, name="jyop-idle-watch", daemon=True).start()
 
     try:
         httpd.serve_forever(poll_interval=0.25)

@@ -39,10 +39,19 @@ def _subst(obj: Any, mapping: Dict[str, str]) -> Any:
     return obj
 
 
+def _host_python() -> str:
+    """Use pythonw.exe on Windows so the MCP stdio proxy has no visible console window."""
+    if os.name == "nt":
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if pyw.is_file():
+            return str(pyw)
+    return sys.executable
+
+
 def render_template() -> Dict[str, Any]:
     template = json.loads((HERE / "mcp.template.json").read_text(encoding="utf-8"))
     return _subst(template, {
-        "PYTHON": sys.executable,
+        "PYTHON": _host_python(),
         "OPERATOR_ROOT": str(ROOT),
         "DATA_DIR": str(default_data_dir()),
     })

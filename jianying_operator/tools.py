@@ -185,6 +185,18 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": _schema({"path": _STR}, ["path"]),
     },
     {
+        "name": "jy_audio_tts",
+        "description": "本地配音/口播合成：使用 Windows 内置 SAPI 语音（中文默认自动选择 zh-CN 语音）生成 WAV 文件，不调用剪映智能助手。用户未提供配音且确认需要配音时使用；输出可用 voice（如 Huihui/Yaoyao/Kangkang）、rate(-10~10)、volume(0~100) 调整；覆盖已有文件前必须取得用户同意。生成后请用 jy_asset_prepare_analysis + jy_asset_record_analysis 登记为 audio 素材。",
+        "inputSchema": _schema({
+            "text": {**_STR, "description": "口播稿/配音文本（最多 12000 字符）"},
+            "output_path": {**_STR, "description": "输出 WAV 路径（非 .wav 会自动补 .wav）"},
+            "voice": {**_STR, "description": "可选语音名或子串；留空自动选择中文 zh-CN 语音"},
+            "rate": {**_INT, "default": 0, "description": "语速 -10~10，默认 0"},
+            "volume": {**_INT, "default": 100, "description": "音量 0~100，默认 100"},
+            "overwrite": {**_BOOL, "default": False, "description": "输出已存在时是否覆盖；默认拒绝，需用户明确同意后传 true"},
+        }, ["text", "output_path"]),
+    },
+    {
         "name": "jy_asset_prepare_analysis",
         "description": "对单个素材做本机技术解析：元数据、镜头切分、代表帧、音频响度/静音段、文本预览，并写入 project.json。确认点②素材范围确认后逐个素材调用；把返回的 frames/text.preview 交给宿主多模态模型逐帧分析，再用 jy_asset_record_analysis 写入详细描述。",
         "inputSchema": _schema({

@@ -13,6 +13,9 @@
 - **逐素材模型分析**：确认点②后对每个素材逐个调用 `jy_asset_prepare_analysis` 做本机技术解析（元数据、镜头切分、代表帧、响度/静音、文本预览），工具 MCP content 附带代表帧 `image` 内容块，宿主多模态模型逐帧查看后调用 `jy_asset_record_analysis` 写回详细描述（summary、tags、subjects、actions、setting、shot_types、camera_motion、mood、quality、segments、suggested_role、risks、on_screen_text）；只做技术解析或缺少描述的素材会被编译门禁阻断。
 - **资源与能力探测**：检测剪映安装目录与版本、草稿根目录、剪映进程、ffmpeg/ffprobe、本机实测资源目录；对非 12.1.x 版本、加密草稿、被占用草稿、缺失/无权限素材返回确定性错误。
 - **操作账本与证据**：每次调用记录到 SQLite 账本；打开/导出保存截图证据、文件大小与 SHA-256；支持导出后 ffprobe 与响度校验。
+- **无窗口运行**：Windows 下守护进程与 MCP stdio 代理优先使用 `pythonw.exe` 并带 `CREATE_NO_WINDOW`，不弹出黑色控制台窗口；守护进程默认 1800 秒无活动自动退出（`JY_DAEMON_IDLE_TIMEOUT_S` 可调，0 为禁用）；安装脚本写入宿主配置时自动选择 `pythonw.exe`。
+- **本地配音**：`jy_audio_tts` 调用 Windows 内置 SAPI 中文语音（Huihui/Yaoyao/Kangkang 等）生成 WAV，用于用户未提供配音且确认需要配音的场景；覆盖已有文件默认拒绝。
+- **全功能覆盖与创作规范**：Skill 规定白名单外特效/转场/模板等由宿主 Windows 界面操作（点击、双击、右键、拖拽、截图）完成；文案/口播稿由宿主模型基于逐素材分析并联网检索创作；缺省配乐由用户提供或宿主音乐生成/免版权搜索（需确认授权）。
 - **WorkBuddy 接入壳**：MCP 配置模板、统一 Agent Skill、安全安装脚本与工具契约空跑脚本。
 
 ## 环境要求
@@ -41,7 +44,7 @@ python host_integration\install.py --apply
 
 安装脚本只增改 `mcpServers["jianying-operator"]`，保留 WorkBuddy 原有连接器条目；写入前在同目录生成 `*.bak-jianying-operator-<时间>` 备份，读回校验后退出，不打印任何原配置值或凭据。
 
-完成后**完全退出并重启 WorkBuddy**，在连接器/MCP 工具列表中确认出现 29 个 `jy_*` 工具，并确认 `jianying-operator` Skill 已加载。
+完成后**完全退出并重启 WorkBuddy**，在连接器/MCP 工具列表中确认出现 30 个 `jy_*` 工具，并确认 `jianying-operator` Skill 已加载。
 
 ### 手动配置
 
@@ -71,7 +74,7 @@ python host_integration\install.py --apply
 首次在新会话中直接描述需求即可；Agent 应按 Skill 先给能力说明与「必需 / 非必需」信息清单，再按五个确认点逐一复述确认。也可以直接使用 CLI / MCP 工具调试：
 
 ```powershell
-# 环境与 29 个工具
+# 环境与 30 个工具
 python -m jianying_operator.cli tools
 python -m jianying_operator.cli call jy_get_capabilities "{}"
 
@@ -95,7 +98,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 python host_integration\contract_smoke.py
 ```
 
-测试覆盖：project.json 生命周期与回滚、逐个素材模型分析与编译门禁、五确认点导出闸门、单例守护进程与 MCP stdio 协议、素材缺失、无权限、加密草稿、版本不符、`.locked` 冲突、并发调用串行化，以及 Skill 规则与工具契约一致性。
+测试覆盖：project.json 生命周期与回滚、逐个素材模型分析与编译门禁、本机 SAPI 配音生成与覆盖拒绝、五确认点导出闸门、单例守护进程与 MCP stdio 协议、素材缺失、无权限、加密草稿、版本不符、`.locked` 冲突、并发调用串行化，以及 Skill 规则与工具契约一致性。
 
 ## 目录结构
 
